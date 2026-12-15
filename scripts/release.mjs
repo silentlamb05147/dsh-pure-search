@@ -135,9 +135,12 @@ async function main() {
 
   const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))
   const next = /^\d+\.\d+\.\d+$/.test(target) ? target : bump(pkg.version, target)
-  if (fs.existsSync(path.join(root, '.git')) &&
-      run('git', ['rev-parse', '-q', '--verify', `refs/tags/v${next}`], { capture: true }).status === 0) {
-    die(`tag v${next} already exists`)
+  if (fs.existsSync(path.join(root, '.git'))) {
+    const tagCheck = spawnSync('git', ['rev-parse', '-q', '--verify', `refs/tags/v${next}`], {
+      cwd: root,
+      encoding: 'utf8',
+    })
+    if (tagCheck.status === 0) die(`tag v${next} already exists`)
   }
 
   const date = new Date().toISOString().slice(0, 10)
