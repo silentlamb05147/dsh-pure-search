@@ -17,6 +17,8 @@
     "scripts/kb-sync-audit.mjs",
     "scripts/check-upstream.mjs",
     "scripts/restore-drill.mjs",
+    "scripts/release.mjs",
+    "scripts/check-release.mjs",
     "cordis.patch.yml",
     "docs",
     "DEVELOPMENT.md",
@@ -65,7 +67,9 @@
     "url": "https://github.com/silentlamb05147/dsh-pure-search/issues"
   },
   "scripts": {
-    "test": "node test/run-all.mjs"
+    "test": "node test/run-all.mjs",
+    "release": "node scripts/release.mjs",
+    "check-release": "node scripts/check-release.mjs"
   },
   "dsh": {
     "bundle": {

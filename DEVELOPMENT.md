@@ -115,3 +115,17 @@ node test-layers.mjs       # 只跑分层场景
 - 上游基线固定为已合并的 0.4.12；不自动跟随。
 - 本地 git 仓库保留了上游历史（remote `upstream`），需要时 `git fetch upstream && git merge upstream/master`，冲突热点与步骤见 `UPSTREAM-DIFF.md`。
 - 发布物不依赖上游 npm 包；`peerDependencies` 只声明 `@deepseek-ai/cordis` 与 `@deepseek-ai/dsh-tools`。
+
+## 发布流程
+
+发版脚本为零依赖的 `scripts/release.mjs`：
+
+```powershell
+node scripts/release.mjs patch|minor|major|X.Y.Z [--dry-run] [--skip-tests]
+#   --no-push / --no-publish / --no-release 可按需跳过单步
+node scripts/check-release.mjs [--offline]   # 校验 package/README/CHANGELOG/tag/npm/Release 是否同一版本
+```
+
+脚本依次执行：工作区干净且位于 `main` → 跑 `node test/run-all.mjs` → 更新 `package.json`、README 中英文的版本行和安装命令、`docs/market-listing.md`，并在 CHANGELOG 顶部插入空白条目骨架 → `git commit` → 创建注解标签 `vX.Y.Z` → 推送 `main` 和标签 → `npm publish --access public`（需要本机 npm 登录态）→ 若环境变量有 `GITHUB_TOKEN`/`GH_TOKEN`，调用 GitHub API 创建 Release，否则打印手动创建链接。
+
+发版前先填好 CHANGELOG 新增条目（脚本插入的 `- ` 需要手工补内容）再提交，再跑一次发版脚本。`check-release.mjs --offline` 只查本地文件与本地标签，联网检查 npm `latest`、远端标签和 Release 页面 HTTP 状态。市场收录条目（`data/plugins/silentlamb05147__dsh-pure-search.yml`）由 awesome-dsh-plugin 仓库维护，发版后如描述/工具数变化需单独提 PR。
