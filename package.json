@@ -1,7 +1,7 @@
 {
   "name": "dsh-pure-search",
-  "version": "1.6.0",
-  "description": "Pure local search for DeepSeek Harness: ingest Markdown, TXT, PDF, DOCX, HTML and JSON into workspace/session layered indexes, then retrieve the exact passage with verifiable citations. BM25 by default, optional dense; offline; no sockets.",
+  "version": "1.6.1",
+  "description": "Local document search for DeepSeek Harness: quickly find files and passages in personal document libraries. Index Markdown, TXT, PDF, DOCX, HTML and JSON; every hit carries path, title, line and chapter citations. Offline by default, no runtime dependencies, small footprint; optional semantic search installs on demand.",
   "type": "module",
   "main": "lib/index.js",
   "exports": {

@@ -756,8 +756,8 @@ window.__ModuleLoader__.load({
               dense.enabled ? '已开启' : '默认 BM25')),
           h('div', { className: 'ps-dense-body' },
             dense.installed
-              ? '依赖已安装。开启后换说法的问题命中率会明显提升，代价是首次加载约 10 秒、每次查询多 50–300 ms。'
-              : '未安装。默认的 BM25 只认字面词；安装语义检索（sentence-transformers + 约 95 MB 模型）后才能按意思检索。',
+              ? '依赖已安装。开启后换说法的问题命中率会明显提升。占用：sentence-transformers 依赖安装后约 0.6–1.1 GB（含 PyTorch）+ 模型约 95 MB + 向量索引约 2 KB/块；首次加载约 10 秒、每次查询多 50–300 ms。'
+              : '未安装。默认的 BM25 只认字面词，不联网、不占额外空间；安装语义检索后才能按意思检索。安装占用：sentence-transformers 依赖下载约 200–230 MB、安装后约 0.6–1.1 GB（含 PyTorch）+ 模型约 95 MB + 向量索引约 2 KB/块；首次加载约 10 秒、每次查询多 50–300 ms。',
             dense.status && dense.status.cache_bytes
               ? ` 模型缓存 ${Math.round(dense.status.cache_bytes / 1048576)} MB。` : ''),
           h('div', { className: 'ps-dense-actions' },
@@ -766,7 +766,7 @@ window.__ModuleLoader__.load({
               className: 'ps-btn ps-btn-sm',
               disabled: Boolean(denseBusy) || Boolean(dense.job && dense.job.running),
               onClick: () => denseAction('install'),
-            }, dense.job && dense.job.running ? '安装中…' : '下载并安装') : null,
+            }, dense.job && dense.job.running ? '安装中…' : '下载并安装（约 300 MB）') : null,
             dense.installed && !dense.enabled ? h('button', {
               type: 'button',
               className: 'ps-btn ps-btn-sm',
