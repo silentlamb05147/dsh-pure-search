@@ -38,7 +38,7 @@
 - [x] 仓库公开地址：https://github.com/silentlamb05147/dsh-pure-search
 - [x] README 双语、LICENSE（MIT，含上游版权）
 - [x] 市场条目：awesome-dsh-plugin PR #16866（已合并）
-- [x] npm 包：`dsh-pure-search@1.6.1`（含 `1.6.0` 写锁/忽略/完整性自查与 1.6.1 文档/设置页大小标注）
+- [x] npm 包：`dsh-pure-search@1.6.2`（含 `1.6.0` 写锁/忽略/完整性自查与 1.6.1 文档/设置页大小标注）
 - [x] 兼容性声明：DSH 0.2.1-rc.2 / 0.2.2-rc.1，Node.js 18+，Python 3.9+
 - [ ] 截图：市场卡片图 + 一次 `kb_search` 命中带出处的会话截图
 - [x] 卸载说明：`dsh plugin remove dsh-pure-search`，索引目录 `~/.kb-lite` 可留可删（不影响源文件）

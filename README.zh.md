@@ -8,7 +8,7 @@
 
 | 版本 | 许可 | 运行环境 |
 |---|---|---|
-| 1.6.1（2026-12-15） | MIT | DSH 0.2.1-rc.2 / 0.2.2-rc.1；Node.js ≥ 18；Python ≥ 3.9 |
+| 1.6.2（2026-12-15） | MIT | DSH 0.2.1-rc.2 / 0.2.2-rc.1；Node.js ≥ 18；Python ≥ 3.9 |
 
 > **它是什么**：一个文档检索插件，专门解决“我的文档库里有这些文件，帮我快速翻出来”。
 > **它不是什么**：不是记忆插件（不记录对话、不记偏好），不是知识工作台（不做知识图谱、不自动整理笔记），也不生成答案——只返回原文和出处。
@@ -102,7 +102,7 @@
 从 npm 安装（桌面端插件市场只接受 npm 包）：
 
 ```powershell
-dsh plugin --profile desktop add dsh-pure-search@1.6.1
+dsh plugin --profile desktop add dsh-pure-search@1.6.2
 ```
 
 从 Git 仓库安装：
