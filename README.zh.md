@@ -102,7 +102,7 @@
 从 npm 安装（桌面端插件市场只接受 npm 包）：
 
 ```powershell
-dsh plugin --profile desktop add dsh-pure-search@1.6.0
+dsh plugin --profile desktop add dsh-pure-search@1.6.1
 ```
 
 从 Git 仓库安装：

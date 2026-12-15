@@ -102,7 +102,7 @@ Every 30 seconds the plugin lazily scans **explicitly subscribed directories** (
 From npm (desktop plugin market installs npm packages only):
 
 ```powershell
-dsh plugin --profile desktop add dsh-pure-search@1.6.0
+dsh plugin --profile desktop add dsh-pure-search@1.6.1
 ```
 
 From the git repository:
