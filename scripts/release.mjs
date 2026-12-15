@@ -171,7 +171,9 @@ async function main() {
 
   if (!flags.has('--no-publish')) {
     console.log(`→ npm publish dsh-pure-search@${next}`)
-    const pub = run(NPM, ['publish', '--access', 'public'])
+    const pub = process.platform === 'win32'
+      ? run('cmd.exe', ['/d', '/s', '/c', 'npm publish --access public'])
+      : run(NPM, ['publish', '--access', 'public'])
     if (pub.status !== 0) {
       console.error(`\n! npm publish failed. The commit and tag v${next} are pushed.`)
       console.error('  Fix npm auth and run: npm publish --access public')

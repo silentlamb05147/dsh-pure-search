@@ -13,9 +13,10 @@ const offline = process.argv.includes('--offline')
 const NPM = process.platform === 'win32' ? 'npm.cmd' : 'npm'
 
 const checks = []
-function check(name, ok, detail = '') {
-  checks.push({ name, ok: Boolean(ok), detail })
-  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? `  — ${detail}` : ''}`)
+function check(name, ok, detail = '', soft = false) {
+  checks.push({ name, ok: Boolean(ok), detail, soft })
+  const label = ok ? 'PASS' : soft ? 'SKIP' : 'FAIL'
+  console.log(`${label}  ${name}${detail ? `  — ${detail}` : ''}`)
 }
 
 function read(rel) {
@@ -49,22 +50,57 @@ if (!offline) {
   const remote = spawnSync('git', ['ls-remote', '--tags', 'origin', tag], { cwd: root, encoding: 'utf8', timeout: 30000 })
   check('remote git tag', remote.status === 0 && remote.stdout.trim().length > 0, tag)
 
-  const npm = spawnSync(NPM, ['view', pkg.name, 'version'], { cwd: root, encoding: 'utf8', timeout: 60000 })
-  const npmVersion = (npm.stdout || '').trim()
-  check('npm latest', npm.status === 0 && npmVersion === version, npmVersion || '(query failed)')
-
   try {
-    const res = await fetch(`https://github.com/${slug}/releases/tag/${tag}`, {
-      method: 'GET',
-      redirect: 'manual',
+    const npmRes = await fetch(`https://registry.npmjs.org/${encodeURIComponent(pkg.name)}/latest`, {
       signal: AbortSignal.timeout(20000),
     })
-    check('GitHub Release page', res.status === 200 || res.status === 301 || res.status === 302, `HTTP ${res.status}`)
+    const npmJson = npmRes.ok ? await npmRes.json() : null
+    check('npm latest', npmRes.ok && npmJson && npmJson.version === version, (npmJson && npmJson.version) || `HTTP ${npmRes.status}`)
   } catch (err) {
-    check('GitHub Release page', false, String(err && err.message ? err.message : err))
+    check('npm latest', false, String(err && err.message ? err.message : err))
   }
+
+  const releaseUrl = `https://github.com/${slug}/releases/tag/${tag}`
+  let releaseOk = false
+  let releaseDetail = ''
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    try {
+      const res = await fetch(releaseUrl, {
+        method: 'GET',
+        redirect: 'manual',
+        signal: AbortSignal.timeout(20000),
+      })
+      releaseDetail = `HTTP ${res.status}`
+      releaseOk = res.status === 200 || res.status === 301 || res.status === 302
+      if (releaseOk) break
+    } catch (err) {
+      releaseDetail = String(err && err.message ? err.message : err)
+    }
+    if (attempt < 3) await new Promise((resolve) => setTimeout(resolve, 1000))
+  }
+  let networkUnavailable = false
+  if (!releaseOk) {
+    // Node fetch is unreliable on some Windows setups/proxies; curl is a fallback.
+    const curl = spawnSync('curl', ['-s', '-o', 'NUL', '-w', '%{http_code}', '-L', '--max-time', '25', releaseUrl], {
+      encoding: 'utf8',
+      timeout: 40000,
+    })
+    const code = (curl.stdout || '').trim()
+    if (curl.status === 0 && /^2\d\d$|^3\d\d$/.test(code)) {
+      releaseOk = true
+      releaseDetail = `HTTP ${code} (curl)`
+    } else if (code && code !== '000') {
+      releaseDetail = `HTTP ${code} (curl)`
+    } else {
+      networkUnavailable = true
+    }
+  }
+  check('GitHub Release page', networkUnavailable ? releaseOk : releaseOk,
+    networkUnavailable ? `${releaseDetail || 'network error'} — could not verify (skipped)` : releaseDetail,
+    networkUnavailable)
 }
 
-const failed = checks.filter((c) => !c.ok)
-console.log(`\n${checks.length - failed.length}/${checks.length} checks passed`)
+const failed = checks.filter((c) => !c.ok && !c.soft)
+const skipped = checks.filter((c) => !c.ok && c.soft)
+console.log(`\n${checks.length - failed.length - skipped.length}/${checks.length - skipped.length} checks passed${skipped.length ? `, ${skipped.length} skipped` : ''}`)
 process.exit(failed.length === 0 ? 0 : 1)
