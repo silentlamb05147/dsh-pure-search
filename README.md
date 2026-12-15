@@ -59,6 +59,7 @@ Rebuilt from [imaused/dsh-kb-lite](https://github.com/imaused/dsh-kb-lite) (MIT)
 | Faithful citations | Returns original text and location; no rewriting, summarising or polishing |
 | Layer isolation | Workspace-shared and session-private layers with explicit fallback markers |
 | Index management | An optional settings page lists each indexed file's name and real path, with a recycle bin (restore / purge); it only edits the index, never the disk |
+| Index hygiene | Cross-process write lock (`.kb.lock`), `.kbignore` rules (directories, globs, negation), and `kb_stats.integrity` self-check (orphan chunks, count mismatch, hash drift) |
 | Host compatibility | Tools run in the host; the only client code is an optional settings page, and removing `client.js` leaves a complete host-only plugin |
 | Maintainable | Upstream git history and tags preserved; four test suites and CI |
 
@@ -84,6 +85,8 @@ Rebuilt from [imaused/dsh-kb-lite](https://github.com/imaused/dsh-kb-lite) (MIT)
 
 **Index and cache** — `manifest.json` stores file digests and document metadata; `chunks.jsonl` stores text, chapter titles and line ranges; `sync-state.json` and `sync-log.jsonl` record sync state. Chunk lists, tokenisations and the BM25 inverted index are cached in-process and invalidated by the `(mtime_ns, size)` of `chunks.jsonl` and by `root::doc_id`.
 
+**Concurrency and hygiene** — mutating operations take an exclusive write lock on `.kb.lock` inside the index root (`msvcrt` on Windows, `fcntl` elsewhere; the wait timeout is `KB_LITE_LOCK_TIMEOUT`, 15 seconds by default, and a timeout returns `kb_busy`), so concurrent processes cannot overwrite each other's `manifest.json` / `chunks.jsonl`. A `.kbignore` file in the index root supports directories (`build/`), globs (`*.tmp`), negation (`!keep.md`) and `#` comments, and both ingestion and the watcher skip ignored entries. `kb_stats` returns `integrity` (orphan chunks, chunk-count mismatch, duplicate `chunk_id`s, missing documents); with `verify_hashes: true` it also re-hashes documents and reports drift.
+
 **Layers** — `<kb_root>/<workspace>/_shared` holds workspace-shared documents; `<kb_root>/<workspace>/sessions/<session>` holds session-private ones. Queries hit the session layer first, fall back to the workspace layer, and report `layer`, `fell_back` and `fallback_reason`. Without an explicit `workspace`, the workspace name is derived from the current session's working directory.
 
 ## Supported formats
@@ -97,7 +100,7 @@ Rebuilt from [imaused/dsh-kb-lite](https://github.com/imaused/dsh-kb-lite) (MIT)
 | `.html` / `.htm` | `HTMLParser`; script/style nodes skipped | `<title>` | Block-level tags become newlines |
 | `.json` | Flattened recursively to `a.b[0] = value` | Key path | Depth limit 8, 2,000 characters per value, 2 MB total |
 
-Recursive ingestion skips hidden directories, `.git`, `node_modules`, `.venv` and `__pycache__`; other extensions are ignored during directory walks and return `unsupported_extension` when named explicitly.
+Recursive ingestion skips hidden directories, `.git`, `node_modules`, `.venv` and `__pycache__`; other extensions are ignored during directory walks and return `unsupported_extension` when named explicitly. A `.kbignore` file in the index root excludes project noise: one pattern per line, a trailing `/` matches directories, the usual globs match file names or paths, `!keep.md` re-includes, `#` starts a comment.
 
 ## Tool reference
 
@@ -109,7 +112,7 @@ Recursive ingestion skips hidden directories, `.git`, `node_modules`, `.venv` an
 | `kb_outline` | List documents and headings | `query` (path or title filter), `workspace`, `session`, `limit` |
 | `kb_get` | Read source text by path or chunk ID; read a whole chapter with `path + chapter` | `path`, `chunk_id`, `chapter`, `start_line`, `end_line`, `max_chars` |
 | `kb_delete` | Move one document to the recycle bin (search and lists stop returning it, the file stays on disk); `restore: true` restores it immediately | `path`, `restore`, `workspace`, `session` (the settings page moves the path in every layer it appears in) |
-| `kb_stats` | Index statistics and health | `workspace`, `session` |
+| `kb_stats` | Index statistics and health (includes the `integrity` self-check) | `workspace`, `session`, `verify_hashes` |
 | `kb_sync` | Incremental sync | `max_files`, `prune` |
 | `kb_clear` | Clear indexes | `scope`: `session` / `workspace` / `all` |
 

@@ -13,6 +13,7 @@ const scripts = [
   'test/delete.mjs',
   'test/watch-scope.mjs',
   'test/features.mjs',
+  'test/guards.mjs',
   'test/http.mjs',
 ]
 let failed = 0

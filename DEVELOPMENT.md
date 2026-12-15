@@ -83,7 +83,7 @@ PDF 沿用上游实现（需要 `pymupdf`，无 OCR）。扩展名白名单在 `
 - 体积护栏：`max_file_mb`（参数 > `KB_LITE_MAX_FILE_MB` > 20 MB），超限报 `file_too_large`；`kb_stats` 返回 `warnings`（块数 > 5 万、体积 > 200 MB、缺失文档）。
 - 自动作用域：不传 `workspace` 时依次取 `KB_LITE_WORKSPACE` → `options.workspace` → 会话工作目录名 → 宿主 cwd。
 - 首查预热：注册 300 ms 后 ping 引擎并后台 `warmup`。
-- 测试与 CI：`test/smoke.mjs` + `test-layers.mjs`，GitHub Actions 在 Ubuntu/Windows × Node 20/22 上跑 `node test/run-all.mjs`。
+- 测试与 CI：`node test/run-all.mjs` 运行 `smoke`、`layers`、`section-rerank`、`chapter`、`delete`、`watch-scope`、`features`、`guards`、`http` 九个脚本，GitHub Actions 在 Ubuntu/Windows × Node 20/22 上执行。
 
 ## 开发命令
 

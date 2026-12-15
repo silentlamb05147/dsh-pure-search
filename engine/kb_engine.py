@@ -21,6 +21,8 @@ Python 3.9+ / single file / no third-party imports required.
 from __future__ import annotations
 
 import bisect
+import contextlib
+import fnmatch
 import hashlib
 import heapq
 import importlib.util
@@ -34,6 +36,15 @@ import time
 import traceback
 from collections import Counter
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+
+try:  # POSIX advisory locks
+    import fcntl as _fcntl  # type: ignore
+except ImportError:  # pragma: no cover - Windows
+    _fcntl = None
+try:  # Windows advisory locks
+    import msvcrt as _msvcrt  # type: ignore
+except ImportError:  # pragma: no cover - POSIX
+    _msvcrt = None
 
 ENGINE_VERSION = "0.1.0"
 MANIFEST_VERSION = 1
@@ -79,6 +90,8 @@ VECTORS_NPY = "vectors.npy"
 VECTORS_JSON = "vectors.json"
 VECTORS_META = "vectors.meta.json"
 LOG_NAME = "engine.log"
+LOCK_NAME = ".kb.lock"
+IGNORE_NAME = ".kbignore"
 
 SUPPORTED_EXTS = (".md", ".markdown", ".txt", ".pdf", ".docx", ".html", ".htm", ".json")
 MARKDOWN_EXTS = (".md", ".markdown")
@@ -237,6 +250,122 @@ def _atomic_write(path: str, data: bytes) -> None:
                 os.remove(tmp)
         except OSError:
             pass
+
+
+# --------------------------------------------------------------------------
+# cross-process write lock
+# --------------------------------------------------------------------------
+_LOCK_GUARD = threading.RLock()
+_HELD_LOCKS: Dict[str, int] = {}
+
+
+class _IndexLock:
+    """Advisory, cross-process lock on ``<root>/.kb.lock``.
+
+    Writers serialize on an OS byte-range lock (``msvcrt.locking`` on Windows,
+    ``fcntl.flock`` elsewhere); readers stay lock-free because every index file
+    is replaced atomically.  Nested use inside one engine process (op_watch
+    calls op_ingest, op_delete delegates to op_restore, ...) is re-entrant.
+    """
+
+    def __init__(self, root: str, timeout: float = 15.0) -> None:
+        self.root = os.path.abspath(root)
+        self.key = os.path.normcase(self.root)
+        self.timeout = max(0.0, float(timeout))
+        self.handle: Optional[Any] = None
+        self.reentrant = False
+
+    def __enter__(self) -> "_IndexLock":
+        with _LOCK_GUARD:
+            depth = _HELD_LOCKS.get(self.key, 0)
+            _HELD_LOCKS[self.key] = depth + 1
+        if depth:
+            self.reentrant = True
+            return self
+        try:
+            os.makedirs(self.root, exist_ok=True)
+            handle = open(_child(self.root, LOCK_NAME), "a+b")
+        except OSError as exc:
+            self._release_depth()
+            raise KBError("lock_error", "cannot open index lock: %s" % exc)
+        try:
+            handle.seek(0, os.SEEK_END)
+            if handle.tell() == 0:
+                handle.write(b"\0")
+                handle.flush()
+            handle.seek(0)
+            deadline = time.time() + self.timeout
+            while True:
+                try:
+                    if _msvcrt is not None:
+                        _msvcrt.locking(handle.fileno(), _msvcrt.LK_NBLCK, 1)
+                    elif _fcntl is not None:
+                        _fcntl.flock(handle.fileno(),
+                                     _fcntl.LOCK_EX | _fcntl.LOCK_NB)
+                    break
+                except OSError:
+                    if time.time() >= deadline:
+                        raise KBError(
+                            "kb_busy",
+                            "index is being written by another process: %s"
+                            % _display_path(self.root),
+                        )
+                    time.sleep(0.05)
+            self.handle = handle
+            return self
+        except BaseException:
+            try:
+                handle.close()
+            except OSError:
+                pass
+            self._release_depth()
+            raise
+
+    def _release_depth(self) -> None:
+        with _LOCK_GUARD:
+            depth = _HELD_LOCKS.get(self.key, 0) - 1
+            if depth > 0:
+                _HELD_LOCKS[self.key] = depth
+            else:
+                _HELD_LOCKS.pop(self.key, None)
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> bool:
+        self._release_depth()
+        if self.reentrant:
+            self.reentrant = False
+            return False
+        handle = self.handle
+        self.handle = None
+        if handle is None:
+            return False
+        try:
+            handle.seek(0)
+            if _msvcrt is not None:
+                try:
+                    _msvcrt.locking(handle.fileno(), _msvcrt.LK_UNLCK, 1)
+                except OSError:
+                    pass
+            elif _fcntl is not None:
+                try:
+                    _fcntl.flock(handle.fileno(), _fcntl.LOCK_UN)
+                except OSError:
+                    pass
+        finally:
+            try:
+                handle.close()
+            except OSError:
+                pass
+        return False
+
+
+def _index_lock(root: str, timeout: float = 15.0) -> _IndexLock:
+    env = os.environ.get("KB_LITE_LOCK_TIMEOUT")
+    if env:
+        try:
+            timeout = float(env)
+        except ValueError:
+            pass
+    return _IndexLock(root, timeout)
 
 
 def _sha256_file(path: str) -> str:
@@ -517,8 +646,84 @@ def _kb_root(params: Dict[str, Any]) -> str:
     return path
 
 
-def _walk_files(root: str, recursive: bool) -> Iterable[str]:
-    """Yield supported files under *root* deterministically."""
+class _IgnoreRules:
+    """Patterns from one ``<root>/.kbignore`` file (gitignore-like, minimal).
+
+    Supported: blank lines and ``#`` comments; ``!`` re-include; trailing ``/``
+    for directories only; a leading ``/`` or an inner ``/`` anchors the pattern
+    to the directory holding the file; otherwise the pattern matches any path
+    component.  ``*``, ``?`` and ``[]`` use ``fnmatch``.
+    """
+
+    def __init__(self, root: str) -> None:
+        self.root = os.path.abspath(root)
+        self.rules: List[Tuple[str, bool, bool, bool]] = []
+        self.skipped = 0
+        path = os.path.join(self.root, IGNORE_NAME)
+        try:
+            with open(path, "r", encoding="utf-8-sig", errors="replace") as handle:
+                lines = handle.read().splitlines()
+        except OSError:
+            return
+        for raw in lines:
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            negated = line.startswith("!")
+            if negated:
+                line = line[1:].strip()
+            if not line:
+                continue
+            dir_only = line.endswith("/")
+            anchored = line.startswith("/") or "/" in line.rstrip("/")
+            pattern = line.lstrip("/").rstrip("/").replace("\\", "/")
+            if not pattern:
+                continue
+            self.rules.append((pattern, negated, dir_only, anchored))
+
+    def matches(self, path: str, is_dir: bool) -> bool:
+        if not self.rules:
+            return False
+        try:
+            rel = os.path.relpath(os.path.abspath(path), self.root)
+        except ValueError:
+            return False
+        rel = rel.replace("\\", "/")
+        if rel == ".." or rel.startswith("../"):
+            return False
+        parts = [part for part in rel.split("/") if part]
+        if not parts:
+            return False
+        result = False
+        for pattern, negated, dir_only, anchored in self.rules:
+            lowered = pattern.casefold()
+            if anchored:
+                stop = len(parts)
+                if dir_only and not is_dir:
+                    stop = len(parts) - 1
+                matched = any(
+                    fnmatch.fnmatchcase(
+                        "/".join(parts[:i]).casefold(), lowered)
+                    for i in range(1, stop + 1)
+                )
+            else:
+                scope = parts if (is_dir or not dir_only) else parts[:-1]
+                matched = any(fnmatch.fnmatchcase(part.casefold(), lowered)
+                              for part in scope)
+            if matched:
+                result = not negated
+        return result
+
+
+def _walk_files(root: str, recursive: bool,
+                rules: Optional[_IgnoreRules] = None) -> Iterable[str]:
+    """Yield supported files under *root* deterministically.
+
+    A ``<root>/.kbignore`` file (when present) filters directories and files;
+    ignored directories are pruned instead of descended into.
+    """
+    if rules is None:
+        rules = _IgnoreRules(root)
     if recursive:
         visited = set()
         for dirpath, dirnames, filenames in os.walk(root):
@@ -527,13 +732,24 @@ def _walk_files(root: str, recursive: bool) -> Iterable[str]:
                 dirnames[:] = []
                 continue
             visited.add(real_dir)
-            dirnames[:] = sorted(
-                name for name in dirnames
-                if not name.startswith(".") and name not in _SKIP_DIRS
-            )
+            kept_dirs: List[str] = []
+            for name in sorted(dirnames):
+                if name.startswith(".") or name in _SKIP_DIRS:
+                    continue
+                full = os.path.join(dirpath, name)
+                if rules.matches(full, True):
+                    rules.skipped += 1
+                    continue
+                kept_dirs.append(name)
+            dirnames[:] = kept_dirs
             for name in sorted(filenames):
-                if _ext(name) in SUPPORTED_EXTS:
-                    yield os.path.join(dirpath, name)
+                if _ext(name) not in SUPPORTED_EXTS:
+                    continue
+                full = os.path.join(dirpath, name)
+                if rules.matches(full, False):
+                    rules.skipped += 1
+                    continue
+                yield full
     else:
         try:
             entries = sorted(os.listdir(root))
@@ -541,8 +757,12 @@ def _walk_files(root: str, recursive: bool) -> Iterable[str]:
             return
         for name in entries:
             candidate = os.path.join(root, name)
-            if os.path.isfile(candidate) and _ext(candidate) in SUPPORTED_EXTS:
-                yield candidate
+            if not (os.path.isfile(candidate) and _ext(candidate) in SUPPORTED_EXTS):
+                continue
+            if rules.matches(candidate, False):
+                rules.skipped += 1
+                continue
+            yield candidate
 
 
 def _wants_embeddings(value: Any) -> bool:
@@ -1646,7 +1866,27 @@ class KBEngine:
             }.get(op)
             if handler is None:
                 raise KBError("unknown_op", "unknown op: %s" % op)
-            result = handler(params)
+            # Every op that writes index files takes the cross-process lock for
+            # its root; reads stay lock-free (writes are atomic replaces).
+            write_ops = {"ingest", "delete", "restore", "purge", "clear",
+                         "set_category", "rename_category", "reembed",
+                         "dense_drop"}
+            if op in write_ops:
+                root = _kb_root(params)
+                with _index_lock(root):
+                    result = handler(params)
+            elif op == "watch":
+                root = _kb_root(params)
+                roots = sorted(
+                    (os.path.abspath(item) for item in self._discover_index_roots(root)),
+                    key=os.path.normcase,
+                )
+                with contextlib.ExitStack() as stack:
+                    for item in roots:
+                        stack.enter_context(_index_lock(item))
+                    result = handler(params)
+            else:
+                result = handler(params)
             return {"id": request_id, "ok": True, "result": result}
         except KBError as exc:
             return {"id": request_id, "ok": False,
@@ -2059,6 +2299,71 @@ class KBEngine:
             "elapsed_ms": int((time.time() - started) * 1000),
         }
 
+    def _integrity_report(self, root: str, docs: Dict[str, Any],
+                          chunks: Sequence[Dict[str, Any]],
+                          verify_hashes: bool = False) -> Dict[str, Any]:
+        """Cheap manifest↔chunks consistency check for ``kb_stats``.
+
+        ``verify_hashes`` re-reads every indexed file and is opt-in because it
+        costs one full file read per document.
+        """
+        active = {
+            doc_id: entry for doc_id, entry in docs.items()
+            if isinstance(entry, dict)
+            and entry.get("status") not in ("trashed", "excluded")
+        }
+        counts = Counter(chunk.get("doc_id") for chunk in chunks)
+        ids = Counter(chunk.get("chunk_id") for chunk in chunks)
+        orphan_docs = sorted({str(chunk.get("doc_id")) for chunk in chunks
+                              if chunk.get("doc_id") not in active})
+        chunk_mismatch: List[str] = []
+        for doc_id, entry in active.items():
+            stored = entry.get("chunks")
+            if stored is None:
+                continue
+            try:
+                stored_n = int(stored)
+            except (TypeError, ValueError):
+                stored_n = -1
+            if stored_n != int(counts.get(doc_id, 0)):
+                chunk_mismatch.append(str(entry.get("path") or doc_id))
+        duplicates = sorted(chunk_id for chunk_id, n in ids.items() if n > 1)
+        hash_mismatches: Optional[List[str]] = None
+        checked = 0
+        if verify_hashes:
+            hash_mismatches = []
+            for entry in active.values():
+                doc_path = entry.get("path")
+                if not doc_path or not os.path.isfile(doc_path):
+                    continue
+                expected = entry.get("sha256")
+                if not expected:
+                    continue
+                checked += 1
+                try:
+                    actual = _sha256_file(doc_path)
+                except OSError:
+                    hash_mismatches.append(str(doc_path))
+                    continue
+                if actual != expected:
+                    hash_mismatches.append(str(doc_path))
+        ok = (not orphan_docs and not chunk_mismatch and not duplicates
+              and (hash_mismatches is None or not hash_mismatches))
+        report: Dict[str, Any] = {
+            "ok": ok,
+            "orphan_chunks": sum(counts.get(doc_id, 0) for doc_id in orphan_docs),
+            "orphan_docs": orphan_docs[:10],
+            "chunk_count_mismatch": len(chunk_mismatch),
+            "mismatched_paths": chunk_mismatch[:10],
+            "duplicate_chunk_ids": len(duplicates),
+            "trashed": len(docs) - len(active),
+            "checked_hashes": checked,
+        }
+        if hash_mismatches is not None:
+            report["hash_mismatches"] = len(hash_mismatches)
+            report["hash_mismatch_paths"] = hash_mismatches[:10]
+        return report
+
     def op_stats(self, params: Dict[str, Any]) -> Dict[str, Any]:
         root = _kb_root(params)
         manifest = self._load_manifest(root)
@@ -2123,6 +2428,8 @@ class KBEngine:
             "superseded_paths": superseded[:20],
             "max_file_mb": _max_file_bytes(params) // (1024 * 1024),
             "watch_dirs": list(manifest.get("watch_dirs") or []),
+            "integrity": self._integrity_report(
+                root, docs, chunks, _get_bool(params, "verify_hashes", False)),
             "warnings": self._size_warnings(len(chunks), total_bytes, len(missing), len(docs)),
         }
 
@@ -2275,6 +2582,7 @@ class KBEngine:
             by_doc.setdefault(chunk["doc_id"], []).append(chunk)
 
         errors: List[Dict[str, Any]] = []
+        ignored = 0
         candidates: List[str] = []
         seen = set()
         scope_dirs: List[str] = []
@@ -2283,12 +2591,14 @@ class KBEngine:
             path = os.path.abspath(os.path.expanduser(raw))
             if os.path.isdir(path):
                 scope_dirs.append(os.path.normcase(os.path.abspath(path)))
-                for found in _walk_files(path, recursive):
+                rules = _IgnoreRules(path)
+                for found in _walk_files(path, recursive, rules):
                     key = os.path.normcase(os.path.abspath(found))
                     if key in seen:
                         continue
                     seen.add(key)
                     candidates.append(found)
+                ignored += rules.skipped
             elif os.path.isfile(path):
                 if _ext(path) not in SUPPORTED_EXTS:
                     errors.append({
@@ -2296,6 +2606,9 @@ class KBEngine:
                         "code": "unsupported_extension",
                         "message": "unsupported file type: %s" % (_ext(path) or "(none)"),
                     })
+                    continue
+                if _IgnoreRules(os.path.dirname(path)).matches(path, False):
+                    ignored += 1
                     continue
                 key = os.path.normcase(os.path.abspath(path))
                 if key in seen:
@@ -2478,6 +2791,7 @@ class KBEngine:
             "added": added,
             "updated": updated,
             "skipped": skipped,
+            "ignored": ignored,
             "removed": removed,
             "errors": errors,
             "pending": pending,

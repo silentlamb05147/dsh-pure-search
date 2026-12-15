@@ -59,6 +59,7 @@
 | 引用保真 | 返回原文与位置，不改写、不摘要、不润色 |
 | 分层隔离 | 工作区共享层与会话私有层分离，回退显式标记 |
 | 索引管理 | 设置页列出已索引文件的文件名与真实路径，支持删除到回收站与恢复 / 彻底删除；只改索引，不动磁盘 |
+| 索引卫生 | 跨进程写锁（`.kb.lock`）、`.kbignore` 忽略规则（目录 / 通配 / 取反）、`kb_stats.integrity` 完整性自查（孤儿块、计数不一致、哈希漂移） |
 | 宿主兼容 | 功能全在宿主工具里；唯一的客户端代码是一个可选设置页，删掉 `client.js` 仍可纯宿主运行 |
 | 可维护 | 保留上游 git 历史与标签，四套测试与持续集成 |
 
@@ -84,6 +85,8 @@
 
 **索引与缓存**：`manifest.json` 保存文件摘要与文档元数据；`chunks.jsonl` 保存文本块、章节标题与行号区间；`sync-state.json` 与 `sync-log.jsonl` 记录同步状态。块列表、切词结果与 BM25 倒排索引在进程内缓存，并按 `chunks.jsonl` 的 `(mtime_ns, size)` 与 `root::doc_id` 失效。
 
+**并发与卫生**：索引根内的变更操作持有排他写锁（`.kb.lock`，Windows 用 `msvcrt`、其他平台用 `fcntl`，等待超时由 `KB_LITE_LOCK_TIMEOUT` 控制，默认 15 秒；超时返回 `kb_busy`），避免多进程同时写 `manifest.json` / `chunks.jsonl` 互相覆盖。索引根下的 `.kbignore` 支持目录（`build/`）、通配（`*.tmp`）、`!文件` 取反与 `#` 注释，入库与后台扫描都会跳过被忽略的条目。`kb_stats` 返回 `integrity`：孤儿块、块数不一致、重复 `chunk_id`、缺失文档，`verify_hashes: true` 时再重算文档哈希并报告漂移。
+
 **分层**：`<kb_root>/<workspace>/_shared` 存放工作区共享文档，`<kb_root>/<workspace>/sessions/<session>` 存放会话私有文档。查询默认先访问会话层，未命中时回退至工作区层，并返回 `layer`、`fell_back` 与 `fallback_reason`。未显式指定 `workspace` 时，按当前会话的工作目录推导工作区名称。
 
 ## 支持的文档格式
@@ -97,7 +100,7 @@
 | `.html` / `.htm` | 标准库 `HTMLParser`，跳过脚本与样式节点 | `<title>` | 块级标签转换为换行 |
 | `.json` | 递归扁平化为 `a.b[0] = value` | 键路径 | 深度上限 8，单值 2,000 字，总量 2 MB |
 
-目录递归入库时自动跳过隐藏目录、`.git`、`node_modules`、`.venv` 与 `__pycache__`；其他扩展名在目录遍历中忽略，显式指定时返回 `unsupported_extension`。
+目录递归入库时自动跳过隐藏目录、`.git`、`node_modules`、`.venv` 与 `__pycache__`；其他扩展名在目录遍历中忽略，显式指定时返回 `unsupported_extension`。索引根下的 `.kbignore` 另行排除项目噪音：每行一个模式，`build/` 这类以 `/` 结尾匹配目录，`*.tmp` 这类通配匹配文件名或路径，`!keep.md` 取反，`#` 开头为注释。
 
 ## 工具接口
 
@@ -109,7 +112,7 @@
 | `kb_outline` | 列出文档与标题结构 | `query`（按路径或标题过滤）、`workspace`、`session`、`limit` |
 | `kb_get` | 按路径或块 ID 读取原文；`path + chapter` 读取整章 | `path`、`chunk_id`、`chapter`、`start_line`、`end_line`、`max_chars` |
 | `kb_delete` | 移到回收站：搜索与列表不再返回，原文件不动；`restore: true` 立即恢复 | `path`、`restore`、`workspace`、`session`（设置页会一次移动该文件所在的所有层） |
-| `kb_stats` | 索引统计与健康检查 | `workspace`、`session` |
+| `kb_stats` | 索引统计与健康检查（含 `integrity` 自查） | `workspace`、`session`、`verify_hashes` |
 | `kb_sync` | 增量同步 | `max_files`、`prune` |
 | `kb_clear` | 清理索引 | `scope`：`session` / `workspace` / `all` |
 

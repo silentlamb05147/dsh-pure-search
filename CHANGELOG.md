@@ -2,6 +2,18 @@
 
 本项目从 `1.0.0` 起独立版本号，不再跟随上游的 `0.4.x-local.N`。
 
+## 1.6.0 — 2026-12-15
+
+### 新增
+
+- **跨进程写锁**：索引根内的变更操作（ingest / delete / restore / purge / clear / category / watch 等）持有排他锁 `.kb.lock`，Windows 用 `msvcrt`、其他平台用 `fcntl`；等待超时由 `KB_LITE_LOCK_TIMEOUT` 控制（默认 15 秒），超时返回错误码 `kb_busy`。不再有并发写互相覆盖 `manifest.json` / `chunks.jsonl` 的风险。
+- **`.kbignore`**：索引根下的忽略文件，按行解析，支持 `#` 注释、`build/` 目录、`*.tmp` 通配（匹配文件名或路径）和 `!keep.md` 取反。目录入库与后台扫描都会跳过被忽略的条目；`.kbignore` 自身变更会触发重新过滤，`kb_ingest` 返回中带 `ignored` 计数。
+- **完整性自查**：`kb_stats` 返回 `integrity`（`ok`、孤儿块、块数不一致、重复 `chunk_id`、缺失文档）；传 `verify_hashes: true` 时重新计算已入库文档的 sha256 并报告 `hash_mismatches`。
+
+### 测试
+
+- 新增 `test/guards.mjs`（11 项：忽略规则过滤、watch 只收未忽略文件、健康索引 `integrity.ok`、孤儿块检出、哈希漂移检出、四进程并发入库不丢文档、持锁时返回 `kb_busy`、解锁后可入库），并入 `test/run-all.mjs`。
+
 ## 1.5.0 — 2026-11-24
 
 ### 新增
