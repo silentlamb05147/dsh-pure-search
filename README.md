@@ -8,7 +8,7 @@ English | [简体中文](README.zh.md)
 
 | Version | License | Runtime |
 |---|---|---|
-| 1.6.2 (2026-12-15) | MIT | DSH 0.2.1-rc.2 / 0.2.2-rc.1; Node.js ≥ 18; Python ≥ 3.9 |
+| 1.6.3 (2026-12-16) | MIT | DSH 0.2.1-rc.2 / 0.2.2-rc.1; Node.js ≥ 18; Python ≥ 3.9 |
 
 > **What it is**: a document search plugin that answers "I have these files — find the right one quickly".
 > **What it is not**: not a memory plugin (does not remember conversations or preferences), not a knowledge workbench (no graph, no auto note-organising), and it does not generate answers — it returns source text and locations only.
@@ -103,7 +103,7 @@ Every 30 seconds the plugin lazily scans **explicitly subscribed directories** (
 From npm (desktop plugin market installs npm packages only):
 
 ```powershell
-dsh plugin --profile desktop add dsh-pure-search@1.6.2
+dsh plugin --profile desktop add dsh-pure-search@1.6.3
 ```
 
 From the git repository:
