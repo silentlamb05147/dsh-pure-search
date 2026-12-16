@@ -28,6 +28,7 @@ function check(name, fn) {
 
 const definitions = new Map()
 let handler = null
+let registration = null
 
 const ctx = {
   tools: {
@@ -42,6 +43,7 @@ const ctx = {
       webServer: {
         register(entry) {
           handler = entry.handler
+          registration = entry
         },
       },
       effect(fn) {
@@ -74,13 +76,14 @@ async function tool(name, args) {
   return parse(await definition.execute(args, {}))
 }
 
-async function call(method, route, body) {
+async function call(method, route, body, options = {}) {
   assert.ok(handler, 'settings handler is registered')
   const chunks = body === undefined ? [] : [Buffer.from(JSON.stringify(body), 'utf8')]
+  const peer = Object.prototype.hasOwnProperty.call(options, 'peer') ? options.peer : { id: 'test-peer' }
   const req = {
     method,
     url: `/api/pure-search${route}`,
-    headers: {},
+    headers: { host: '127.0.0.1:5173', ...(options.headers ?? {}) },
     async *[Symbol.asyncIterator]() {
       for (const chunk of chunks) yield chunk
     },
@@ -95,7 +98,7 @@ async function call(method, route, body) {
       payload = String(value)
     },
   }
-  await handler(req, res)
+  await handler(req, res, peer)
   return { status, body: payload === '' ? null : JSON.parse(payload) }
 }
 
@@ -238,6 +241,31 @@ try {
 
   const badRoute = await call('GET', '/nope')
   check('unknown route is 404', () => assert.equal(badRoute.status, 404))
+
+  check('settings route declares auth required', () => {
+    assert.equal(registration.auth, 'required')
+  })
+
+  const noAuthority = await call('GET', '/docs', undefined, { peer: null, headers: { host: '' } })
+  check('unauthenticated request without authority is rejected', () => {
+    assert.equal(noAuthority.status, 403)
+    assert.equal(noAuthority.body.error, 'forbidden')
+  })
+
+  const crossSite = await call('GET', '/docs', undefined, {
+    peer: null,
+    headers: { origin: 'https://evil.example', 'sec-fetch-site': 'cross-site' },
+  })
+  check('cross-site request is rejected', () => assert.equal(crossSite.status, 403))
+
+  const sameOrigin = await call('GET', '/docs', undefined, {
+    peer: null,
+    headers: { origin: 'http://127.0.0.1:5173' },
+  })
+  check('legacy same-origin loopback request is accepted', () => assert.equal(sameOrigin.status, 200))
+
+  const explicitPeer = await call('GET', '/docs', undefined, { peer: { id: 'peer-1' } })
+  check('authenticated peer request is accepted', () => assert.equal(explicitPeer.status, 200))
 
   check('disk files were never touched', () => {
     assert.ok(fs.existsSync(alpha))

@@ -95,6 +95,7 @@ Every 30 seconds the plugin lazily scans **explicitly subscribed directories** (
 - **Batch & missing cleanup**: tick rows to move to recycle bin in one request (up to 500); one-click cleanup for missing entries;
 - **Recycle bin**: restore / delete permanently / empty;
 - **Semantic search (optional)**: shows install size and offers install, enable, disable, rebuild vectors, delete model;
+- **Route admission**: the settings API registers with DSH route admission (`auth: 'required'`); older hosts fall back to a same-origin loopback check;
 - Every action edits only the index (`manifest.json`, `chunks.jsonl`, `trash.jsonl`); **files on disk are always kept**.
 
 ## Installation and upgrade
